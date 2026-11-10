@@ -24,7 +24,10 @@ impl Gpu {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Output {
+    /// The kernel's connector name, e.g. `DP-5`.
     pub connector: String,
+    /// The name xrandr and NIRUWM use, e.g. `DisplayPort-4`.
+    pub name: String,
     /// The first mode the kernel lists, which is the preferred one. The mode
     /// actually in use cannot be read from sysfs.
     pub preferred_mode: String,
@@ -32,7 +35,7 @@ pub struct Output {
 
 impl Output {
     pub fn display(&self) -> String {
-        format!("{} {} (preferred)", self.connector, self.preferred_mode)
+        format!("{} {} (preferred)", self.name, self.preferred_mode)
     }
 }
 
@@ -194,13 +197,65 @@ pub fn outputs(sys: &Sys) -> Vec<Output> {
             if mode.is_empty() {
                 return None;
             }
-            let connector = name.split_once('-').map(|(_, c)| c).unwrap_or(&name);
+            let (card, connector) = name.split_once('-').unwrap_or(("", &name));
             Some(Output {
                 connector: connector.to_string(),
+                name: x_name(&card_driver(sys, card), connector, |ddx| {
+                    ddx_installed(sys, ddx)
+                }),
                 preferred_mode: mode,
             })
         })
         .collect()
+}
+
+/// The kernel driver of a DRM card (`amdgpu`, `i915`, ...).
+fn card_driver(sys: &Sys, card: &str) -> String {
+    fs::read_link(sys.path(&format!("/sys/class/drm/{card}/device/driver")))
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .unwrap_or_default()
+}
+
+/// Whether an Xorg video driver (DDX) is installed, e.g. `amdgpu_drv.so`.
+fn ddx_installed(sys: &Sys, ddx: &str) -> bool {
+    [
+        "/usr/lib/xorg/modules/drivers",
+        "/usr/lib64/xorg/modules/drivers",
+        "/usr/local/lib/xorg/modules/drivers",
+    ]
+    .iter()
+    .any(|dir| sys.path(&format!("{dir}/{ddx}_drv.so")).exists())
+}
+
+/// The output name X uses for a kernel connector. The AMD and Radeon X
+/// drivers count from 0 and spell DisplayPort out (`DP-5` is `DisplayPort-4`,
+/// the first `eDP-1` is `eDP`); the generic modesetting driver keeps the
+/// kernel number and calls HDMI-A just HDMI. Other drivers keep the kernel
+/// name.
+fn x_name(driver: &str, connector: &str, ddx: impl Fn(&str) -> bool) -> String {
+    let Some((kind, number)) = connector.rsplit_once('-') else {
+        return connector.to_string();
+    };
+    let Ok(number) = number.parse::<u32>() else {
+        return connector.to_string();
+    };
+    let ati = matches!(driver, "amdgpu" | "radeon") && ddx(driver);
+    if ati {
+        let index = number.saturating_sub(1);
+        return match kind {
+            "eDP" | "LVDS" if index == 0 => kind.to_string(),
+            "DP" => format!("DisplayPort-{index}"),
+            _ => format!("{kind}-{index}"),
+        };
+    }
+    if matches!(driver, "nvidia") {
+        return connector.to_string();
+    }
+    match kind {
+        "HDMI-A" => format!("HDMI-{number}"),
+        _ => connector.to_string(),
+    }
 }
 
 /// System batteries (`BAT*`, or any power supply of type Battery that is not
@@ -485,6 +540,20 @@ C 00  Unclassified device
 
     fn gpus_of(fixture: &Fixture) -> Vec<String> {
         gpus(&fixture.sys()).iter().map(Gpu::display).collect()
+    }
+
+    #[test]
+    fn x_names_follow_the_x_driver() {
+        let yes = |_: &str| true;
+        let no = |_: &str| false;
+        assert_eq!(x_name("amdgpu", "DP-5", yes), "DisplayPort-4");
+        assert_eq!(x_name("amdgpu", "HDMI-A-4", yes), "HDMI-A-3");
+        assert_eq!(x_name("amdgpu", "eDP-1", yes), "eDP");
+        assert_eq!(x_name("amdgpu", "DP-5", no), "DP-5");
+        assert_eq!(x_name("i915", "HDMI-A-1", yes), "HDMI-1");
+        assert_eq!(x_name("i915", "eDP-1", yes), "eDP-1");
+        assert_eq!(x_name("nvidia", "DP-1", yes), "DP-1");
+        assert_eq!(x_name("i915", "Writeback", yes), "Writeback");
     }
 
     #[test]

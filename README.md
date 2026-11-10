@@ -18,6 +18,12 @@ milliseconds.
 - A narrow, aligned NIRUX system summary (a 44-column header) that adapts to
   tiled terminals: values use the real terminal width and are cut only when they
   still do not fit.
+- A small distribution mark beside it (Debian, Arch, Void, Ubuntu, Fedora, Tux
+  for others, or the NIRUX rune), drawn in the theme's colours or the
+  distribution's own, and left out in narrow windows.
+- A strip of the terminal colours, the machine model (`Host`) and, in
+  `--full`, the init system and display names as xrandr shows them.
+- Choose the rows and their order with `fields` in the config.
 - `--compact` for small windows, `--classic` for the original large ASCII logo
   (dropped automatically below 60 columns), `--full` for every field with
   wrapped, untrimmed values.
@@ -52,6 +58,18 @@ cd nirufetch
 
 `NIRUFETCH_PREFIX` (or `NIRU_PREFIX`) changes the prefix (default `~/.local`).
 
+## Configuration
+
+Optional, in `~/.config/nirufetch/config.toml`; see
+[config.example.toml](config.example.toml):
+
+```toml
+logo = "distro"          # "distro", "nirux" or "off"
+logo_colors = "theme"    # "theme" or "distro"
+palette = true           # the colour strip
+# fields = ["os", "host", "kernel", "cpu", "memory", "theme"]
+```
+
 ## Usage
 
 ```sh
@@ -60,7 +78,8 @@ nirufetch --compact    # smaller windows
 nirufetch --classic    # large ASCII logo
 nirufetch --full       # every field, values wrapped
 nirufetch --json       # every --full field as JSON
-nirufetch --no-logo
+nirufetch --logo        # the mark even when the config says off
+nirufetch --no-logo     # no mark (and no logo in --classic)
 nirufetch --plain      # no colour (also --no-color, or NO_COLOR set)
 nirufetch --version
 nirufetch --help
@@ -80,10 +99,18 @@ Colour is off when stdout is not a terminal.
 - **CPU** drops vendor noise ("(R)", "CPU @ 3.30GHz", "w/ Radeon 890M") and
   adds the core/thread count (`(6C/12T)`).
 - `--full` adds GPU (names from `pci.ids` when installed), connected displays
-  with their preferred mode, battery, swap, packages (dpkg, pacman and xbps
+  with their preferred mode, the init system, battery, swap, packages (dpkg, pacman and xbps
   databases, read as files), locale, load, the selected NIRUX extras with the
   versions the installed generation pins, and the theme id. Fields whose source
   is missing are skipped.
+- **Host** is the machine model from DMI (`/sys/class/dmi/id`), with the board
+  for desktops whose firmware leaves the product name empty.
+- **Display** names follow xrandr: with the AMD X driver the kernel's `DP-5`
+  is `DisplayPort-4` and `eDP-1` is `eDP`; with the generic driver `HDMI-A-1`
+  is `HDMI-1`. The mode is the screen's preferred one; the mode in use and
+  the refresh rate cannot be read without X.
+- **Init** (`--full`) is PID 1: systemd, runit, OpenRC, s6, dinit or SysV
+  init.
 
 ## Configuration
 

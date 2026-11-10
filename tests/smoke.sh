@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 BIN=${1:?usage: smoke.sh BIN}
-[ "$("$BIN" --version)" = "NIRUFETCH 0.2.0" ]
+[ "$("$BIN" --version)" = "NIRUFETCH 0.3.0" ]
 out=$("$BIN" --plain)
 printf '%s\n' "$out" | grep -q '^OS'
 printf '%s\n' "$out" | grep -q 'Kernel'
@@ -10,7 +10,7 @@ if printf '%s\n' "$out" | grep -q "$(printf '\033')"; then
   echo 'FAIL: plain output contains ANSI escapes' >&2
   exit 1
 fi
-for flags in '' --classic --compact --full '--classic --full' --no-color --no-logo --plain; do
+for flags in '' --classic --compact --full '--classic --full' --logo --no-color --no-logo --plain; do
   # shellcheck disable=SC2086
   "$BIN" $flags >/dev/null || { echo "FAIL: nirufetch $flags" >&2; exit 1; }
 done
@@ -19,7 +19,7 @@ if NO_COLOR=1 "$BIN" --full | grep -q "$(printf '\033')"; then
   exit 1
 fi
 json=$("$BIN" --json)
-printf '%s\n' "$json" | grep -q '"nirufetch": "0.2.0"'
+printf '%s\n' "$json" | grep -q '"nirufetch": "0.3.0"'
 if command -v python3 >/dev/null 2>&1; then
   printf '%s\n' "$json" | python3 -c 'import json, sys; json.load(sys.stdin)'
 fi

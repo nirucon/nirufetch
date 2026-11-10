@@ -1,5 +1,7 @@
 mod full;
 mod json;
+mod logos;
+mod look;
 
 use json::Json;
 
@@ -837,6 +839,8 @@ fn short_cpu(value: &str) -> String {
 #[derive(Clone, Copy, Default)]
 struct Layout {
     compact: bool,
+    /// Show the terminal colour strip under the rows.
+    palette: bool,
     full: bool,
     plain: bool,
 }
@@ -929,11 +933,38 @@ fn default_lines(
             ));
         }
     }
+    if layout.palette
+        && style.colour
+        && !layout.plain
+        && !layout.compact
+        && available >= look::PALETTE_STRIP_WIDTH
+    {
+        out.push(String::new());
+        out.push(look::palette_strip());
+    }
     if !layout.plain && !layout.compact && rule_width >= 20 {
         out.push(String::new());
         out.push(style.paint(&line, style.palette.border, false));
     }
     out
+}
+
+/// Narrowest summary that still gets a mark beside it.
+const MARK_MIN_SUMMARY: usize = 40;
+
+/// Put the mark to the left of the summary lines, top-aligned.
+fn beside(mark: &[String], mark_width: usize, summary: Vec<String>) -> Vec<String> {
+    let rows = mark.len().max(summary.len());
+    let blank = " ".repeat(mark_width);
+    (0..rows)
+        .map(|i| {
+            let left = mark.get(i).map(String::as_str).unwrap_or(&blank);
+            match summary.get(i) {
+                Some(right) if !right.is_empty() => format!("{left}   {right}"),
+                _ => left.trim_end().to_string(),
+            }
+        })
+        .collect()
 }
 
 /// Everything nirufetch shows. The `extra` part is collected only for
@@ -952,6 +983,8 @@ struct Info {
     memory: Option<(u64, u64)>,
     disk: Option<(u64, u64)>,
     theme: Theme,
+    /// The machine model from DMI.
+    model: Option<String>,
     extra: Option<Extra>,
 }
 
@@ -964,6 +997,7 @@ struct Extra {
     swap: Option<(u64, u64)>,
     load: Option<[f64; 3]>,
     extras: Vec<(String, Option<String>)>,
+    init: Option<String>,
 }
 
 fn locale() -> Option<String> {
@@ -986,6 +1020,7 @@ fn collect(sys: &Sys, theme: Theme, with_extra: bool) -> Info {
         swap: full::swap(sys),
         load: full::load(sys),
         extras: full::extras(&state),
+        init: look::init_system(sys),
     });
     Info {
         user: username(),
@@ -1001,6 +1036,7 @@ fn collect(sys: &Sys, theme: Theme, with_extra: bool) -> Info {
         memory: memory(sys),
         disk: disk(),
         theme,
+        model: look::host_model(sys),
         extra,
     }
 }
@@ -1019,24 +1055,39 @@ fn usage(used: u64, total: u64, decimals: usize) -> String {
 }
 
 /// The labelled rows of the text layouts, in order. Empty values are dropped.
-fn rows(info: &Info, full: bool) -> Vec<(String, String)> {
-    let mut rows: Vec<(String, String)> = Vec::new();
-    let mut push = |label: &str, value: String| rows.push((label.to_string(), value));
-    push("OS", info.os.clone());
-    push("NIRUX", info.nirux.suite.clone().unwrap_or_default());
-    push("Kernel", info.kernel.clone());
-    push("Uptime", format_uptime(info.uptime));
-    push("Shell", info.shell.clone());
-    push("WM", info.wm.clone());
-    push("Terminal", info.terminal.clone());
-    push("CPU", info.cpu.display(full));
-    let extra = info.extra.as_ref().filter(|_| full);
+///
+/// `--full` shows every field in the built-in order. Otherwise `fields` (from
+/// the config) chooses the rows and their order, or the default set is used.
+fn rows(info: &Info, full: bool, fields: Option<&[String]>) -> Vec<(String, String)> {
+    // (field name, label, value), every field that has a value.
+    let mut all: Vec<(&str, &str, String)> = Vec::new();
+    let mut push = |key: &'static str, label: &'static str, value: String| {
+        all.push((key, label, value));
+    };
+    push("os", "OS", info.os.clone());
+    push("host", "Host", info.model.clone().unwrap_or_default());
+    push(
+        "nirux",
+        "NIRUX",
+        info.nirux.suite.clone().unwrap_or_default(),
+    );
+    push("kernel", "Kernel", info.kernel.clone());
+    push("uptime", "Uptime", format_uptime(info.uptime));
+    let extra = info.extra.as_ref();
+    if let Some(extra) = extra {
+        push("init", "Init", extra.init.clone().unwrap_or_default());
+    }
+    push("shell", "Shell", info.shell.clone());
+    push("wm", "WM", info.wm.clone());
+    push("terminal", "Terminal", info.terminal.clone());
+    push("cpu", "CPU", info.cpu.display(full));
     if let Some(extra) = extra {
         for gpu in &extra.gpus {
-            push("GPU", gpu.display());
+            push("gpu", "GPU", gpu.display());
         }
     }
     push(
+        "memory",
         "Memory",
         info.memory
             .map(|(used, total)| usage(used, total, 1))
@@ -1045,6 +1096,7 @@ fn rows(info: &Info, full: bool) -> Vec<(String, String)> {
     if let Some(extra) = extra {
         if let Some((used, total)) = extra.swap {
             push(
+                "swap",
                 "Swap",
                 if total == 0 {
                     "none".into()
@@ -1055,6 +1107,7 @@ fn rows(info: &Info, full: bool) -> Vec<(String, String)> {
         }
     }
     push(
+        "disk",
         "Disk",
         info.disk
             .map(|(used, total)| usage(used, total, 0))
@@ -1062,19 +1115,24 @@ fn rows(info: &Info, full: bool) -> Vec<(String, String)> {
     );
     if let Some(extra) = extra {
         for output in &extra.outputs {
-            push("Display", output.display());
+            push("display", "Display", output.display());
         }
         for battery in &extra.batteries {
-            push("Battery", battery.display());
+            push("battery", "Battery", battery.display());
         }
-        push("Packages", full::packages_display(&extra.packages));
-        push("Locale", extra.locale.clone().unwrap_or_default());
+        push(
+            "packages",
+            "Packages",
+            full::packages_display(&extra.packages),
+        );
+        push("locale", "Locale", extra.locale.clone().unwrap_or_default());
         if let Some([one, five, fifteen]) = extra.load {
-            push("Load", format!("{one:.2} {five:.2} {fifteen:.2}"));
+            push("load", "Load", format!("{one:.2} {five:.2} {fifteen:.2}"));
         }
-        push("Extras", full::extras_display(&extra.extras));
+        push("extras", "Extras", full::extras_display(&extra.extras));
     }
     push(
+        "theme",
         "Theme",
         if full {
             format!("{} ({})", info.theme.name, info.theme.id)
@@ -1082,8 +1140,30 @@ fn rows(info: &Info, full: bool) -> Vec<(String, String)> {
             info.theme.name.clone()
         },
     );
-    rows.retain(|(_, value)| !value.is_empty());
-    rows
+    all.retain(|(_, _, value)| !value.is_empty());
+    let wanted: Vec<&str> = match (full, fields) {
+        (true, _) => look::FIELDS.to_vec(),
+        (false, Some(fields)) => fields.iter().map(String::as_str).collect(),
+        (false, None) => look::DEFAULT_FIELDS.to_vec(),
+    };
+    let mut out = Vec::new();
+    for key in wanted {
+        for (field, label, value) in &all {
+            if *field == key {
+                out.push((label.to_string(), value.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Whether a field list needs the `--full` sources.
+fn needs_extra(fields: Option<&[String]>) -> bool {
+    fields.is_some_and(|fields| {
+        fields
+            .iter()
+            .any(|f| !look::DEFAULT_FIELDS.contains(&f.as_str()))
+    })
 }
 
 fn bytes_json(pair: Option<(u64, u64)>) -> Json {
@@ -1144,6 +1224,7 @@ fn info_json(info: &Info) -> Json {
         ),
         ("memory", bytes_json(info.memory)),
         ("disk", bytes_json(info.disk)),
+        ("host_model", Json::opt_str(info.model.clone())),
         (
             "theme",
             Json::Obj(vec![
@@ -1180,6 +1261,7 @@ fn info_json(info: &Info) -> Json {
                         .map(|output| {
                             Json::Obj(vec![
                                 ("connector", Json::str(&output.connector)),
+                                ("name", Json::str(&output.name)),
                                 ("preferred_mode", Json::str(&output.preferred_mode)),
                             ])
                         })
@@ -1232,6 +1314,7 @@ fn info_json(info: &Info) -> Json {
                 ),
             ),
             ("locale", Json::opt_str(extra.locale.clone())),
+            ("init", Json::opt_str(extra.init.clone())),
             (
                 "extras",
                 Json::Arr(
@@ -1260,9 +1343,10 @@ fn main() {
     }
     if args.iter().any(|arg| arg == "--help") {
         println!(
-            "Usage: nirufetch [--classic] [--compact] [--full] [--json] [--no-color] [--no-logo] [--plain]"
+            "Usage: nirufetch [--classic] [--compact] [--full] [--json] [--logo] [--no-color] [--no-logo] [--plain]"
         );
         println!("NIRU terminal system fetch. Reads local files; no network or daemon.");
+        println!("Settings: ~/.config/nirufetch/config.toml (logo, logo_colors, palette, fields).");
         println!("--json prints every --full field as JSON (for scripts and bug reports).");
         return;
     }
@@ -1287,25 +1371,62 @@ fn main() {
         println!("{}", info_json(&collect(&sys, theme, true)).render());
         return;
     }
-    let info = collect(&sys, theme, full);
+    let settings = look::settings_in(&config_dir().join("nirufetch"));
+    let logo = if flag("--no-logo") || flag("--plain") {
+        look::LogoChoice::Off
+    } else if flag("--logo") && settings.logo == look::LogoChoice::Off {
+        look::LogoChoice::Distro
+    } else {
+        settings.logo
+    };
+    let fields = settings.fields.as_deref();
+    let info = collect(&sys, theme, full || needs_extra(fields));
     let title = format!("{}@{}", info.user, info.host);
-    let rows = rows(&info, full);
+    let rows = rows(&info, full, fields);
+    let width = terminal_width();
     let lines = if classic {
-        classic_lines(
+        let mut lines = classic_lines(
             &title,
             &rows,
             &style,
-            !flag("--no-logo") && !flag("--plain"),
+            logo != look::LogoChoice::Off,
             full,
-            terminal_width(),
-        )
+            width,
+        );
+        if settings.palette
+            && style.colour
+            && width.unwrap_or(usize::MAX) >= look::PALETTE_STRIP_WIDTH
+        {
+            lines.push(String::new());
+            lines.push(look::palette_strip());
+        }
+        lines
     } else {
         let layout = Layout {
             compact: flag("--compact"),
+            palette: settings.palette,
             full,
             plain: flag("--plain"),
         };
-        default_lines(&title, &rows, &style, layout, terminal_width())
+        // The mark needs a terminal of known width; piped output and small
+        // windows get the summary alone.
+        let mark = match width {
+            Some(_) if !layout.compact && io::stdout().is_terminal() => look::mark_for(&sys, logo),
+            _ => None,
+        };
+        match (mark, width) {
+            (Some(mark), Some(width)) => {
+                let (mark, mark_width) = look::mark_lines(mark, &style, settings.logo_colours);
+                if width >= mark_width + 3 + MARK_MIN_SUMMARY {
+                    let summary =
+                        default_lines(&title, &rows, &style, layout, Some(width - mark_width - 3));
+                    beside(&mark, mark_width, summary)
+                } else {
+                    default_lines(&title, &rows, &style, layout, Some(width))
+                }
+            }
+            _ => default_lines(&title, &rows, &style, layout, width),
+        }
     };
     for line in lines {
         println!("{line}");
@@ -1734,6 +1855,7 @@ pub(crate) mod tests {
                 name: "Forest Vigil".into(),
                 palette: Palette::default(),
             },
+            model: Some("HP Z2 Tower G5 Workstation".into()),
             extra: Some(Extra {
                 gpus: vec![full::Gpu {
                     card: "card1".into(),
@@ -1743,6 +1865,7 @@ pub(crate) mod tests {
                 }],
                 outputs: vec![full::Output {
                     connector: "DP-5".into(),
+                    name: "DisplayPort-4".into(),
                     preferred_mode: "2560x1440".into(),
                 }],
                 batteries: vec![],
@@ -1751,6 +1874,7 @@ pub(crate) mod tests {
                 swap: Some((0, 0)),
                 load: Some([0.5, 0.25, 1.0]),
                 extras: vec![("nplay".into(), Some("1.8.0".into())), ("x".into(), None)],
+                init: Some("systemd".into()),
             }),
         }
     }
@@ -1814,16 +1938,59 @@ pub(crate) mod tests {
     #[test]
     fn full_rows_include_the_extra_fields() {
         let info = sample_info();
-        let labels: Vec<String> = rows(&info, true).into_iter().map(|(l, _)| l).collect();
+        let labels: Vec<String> = rows(&info, true, None)
+            .into_iter()
+            .map(|(l, _)| l)
+            .collect();
         for label in [
             "GPU", "Swap", "Display", "Packages", "Locale", "Load", "Extras",
         ] {
             assert!(labels.iter().any(|l| l == label), "missing {label}");
         }
-        let short: Vec<String> = rows(&info, false).into_iter().map(|(l, _)| l).collect();
+        let short: Vec<String> = rows(&info, false, None)
+            .into_iter()
+            .map(|(l, _)| l)
+            .collect();
         assert!(!short.iter().any(|l| l == "GPU"));
-        let theme = rows(&info, true).into_iter().find(|(l, _)| l == "Theme");
+        let theme = rows(&info, true, None)
+            .into_iter()
+            .find(|(l, _)| l == "Theme");
         assert_eq!(theme.unwrap().1, "Forest Vigil (niru-forest-vigil)");
+        assert!(labels.iter().any(|l| l == "Init"));
+        let display = rows(&info, true, None)
+            .into_iter()
+            .find(|(l, _)| l == "Display");
+        assert_eq!(display.unwrap().1, "DisplayPort-4 2560x1440 (preferred)");
+        // The default set has the host model but no --full fields.
+        let short: Vec<String> = rows(&info, false, None)
+            .into_iter()
+            .map(|(l, _)| l)
+            .collect();
+        assert_eq!(short[1], "Host");
+        assert!(!short.iter().any(|l| l == "Init"));
+    }
+
+    #[test]
+    fn fields_choose_rows_and_order() {
+        let info = sample_info();
+        let fields = vec!["cpu".to_string(), "os".to_string(), "gpu".to_string()];
+        let labels: Vec<String> = rows(&info, false, Some(&fields))
+            .into_iter()
+            .map(|(l, _)| l)
+            .collect();
+        assert_eq!(labels, ["CPU", "OS", "GPU"]);
+        assert!(needs_extra(Some(&fields)));
+        assert!(!needs_extra(Some(&["os".to_string()])));
+        assert!(!needs_extra(None));
+        // --full ignores the selection.
+        assert!(rows(&info, true, Some(&fields)).len() > 3);
+    }
+
+    #[test]
+    fn mark_sits_beside_the_summary() {
+        let mark = vec!["AB".to_string(), "CD".to_string()];
+        let out = beside(&mark, 2, vec!["one".into(), String::new(), "three".into()]);
+        assert_eq!(out, ["AB   one", "CD", "     three"]);
     }
 
     #[test]
@@ -1891,7 +2058,7 @@ pub(crate) mod tests {
     #[test]
     fn narrow_terminals_fit_every_mode() {
         let style = Style::plain();
-        let info = rows(&sample_info(), true);
+        let info = rows(&sample_info(), true, None);
         let long = "AMD Ryzen AI 9 HX PRO 375 w/ Radeon 890M (12C/24T) and then some more words";
         let mut info = info;
         info.push(("CPU".into(), long.into()));
