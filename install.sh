@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
-VERSION="0.2.0"
+# VERSION is the release this installer downloads; tests/installer_version.rs
+# keeps it equal to Cargo.toml (override with NIRUFETCH_VERSION).
+VERSION="0.3.0"
 REPO="${NIRUFETCH_REPO:-nirucon/nirufetch}"
 PREFIX="${NIRUFETCH_PREFIX:-${NIRU_PREFIX:-$HOME/.local}}"
 BIN="$PREFIX/bin"
@@ -18,6 +20,15 @@ managed_guard
 case "${1:-}" in
   --build) need cargo || die 'cargo required'; (cd "$(dirname "$0")" && cargo build --release --locked); install -d "$BIN"; install -m755 "$(dirname "$0")/target/release/nirufetch" "$BIN/nirufetch" ;;
   --uninstall) rm -f "$BIN/nirufetch" ;;
-  "") d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; fetch "https://github.com/$REPO/releases/download/v$VERSION/nirufetch" "$d/nirufetch"; fetch "https://github.com/$REPO/releases/download/v$VERSION/SHA256SUMS" "$d/SHA256SUMS"; sum=$(sha256sum "$d/nirufetch" | cut -d' ' -f1); grep -q "^$sum  nirufetch$" "$d/SHA256SUMS" || die 'checksum mismatch'; install -d "$BIN"; install -m755 "$d/nirufetch" "$BIN/nirufetch"; say "Installed NIRUFETCH $VERSION" ;;
+  "")
+    tag="${NIRUFETCH_VERSION:-$VERSION}"
+    base="https://github.com/$REPO/releases/download/v$tag"
+    d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+    fetch "$base/nirufetch" "$d/nirufetch"; fetch "$base/SHA256SUMS" "$d/SHA256SUMS"
+    sum=$(sha256sum "$d/nirufetch" | cut -d' ' -f1); grep -q "^$sum  nirufetch$" "$d/SHA256SUMS" || die 'checksum mismatch'
+    chmod 755 "$d/nirufetch"
+    got=$("$d/nirufetch" --version 2>/dev/null | awk '{print $2}')
+    [ "$got" = "$tag" ] || die "expected NIRUFETCH $tag, got ${got:-nothing}"
+    install -d "$BIN"; install -m755 "$d/nirufetch" "$BIN/nirufetch"; say "Installed NIRUFETCH $tag" ;;
   *) die "unknown option $1" ;;
 esac
